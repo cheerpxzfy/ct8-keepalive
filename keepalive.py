@@ -24,6 +24,7 @@ import time
 import re
 import urllib.request
 import urllib.parse
+import urllib.error
 import http.cookiejar
 from datetime import datetime, timezone, timedelta
 
@@ -71,23 +72,24 @@ def build_opener():
     return opener, cj
 
 
-def extract_csrf_token(html: str):
+def extract_csrf_token(html):
     m = re.search(r"name=['\"]csrfmiddlewaretoken['\"]\s+value=['\"]([^'\"]+)['\"]", html)
     if m:
         return m.group(1)
     return None
 
 
-def login_one(username: str, password=[REDACTED_PASSWORD] remark: str = ""):
+def login_one(account_username, account_secret, remark=""):
     """
     登录单个 CT8 账号，返回 (success: bool, message: str)
+    account_secret 是该账号的登录口令（由调用方从 ACCOUNTS 配置中取出）
     """
-    label = remark or username
+    label = remark or account_username
     opener, cj = build_opener()
 
     try:
         # 1. GET 登录页，取 csrf token 和 csrftoken cookie
-        get_url = f"{BASE_URL}{LOGIN_PATH}?next=/"
+        get_url = BASE_URL + LOGIN_PATH + "?next=/"
         req = urllib.request.Request(
             get_url,
             headers={"User-Agent": USER_AGENT, "Referer": BASE_URL},
@@ -106,12 +108,13 @@ def login_one(username: str, password=[REDACTED_PASSWORD] remark: str = ""):
             return False, f"{label}: 未能获取 csrf token，页面结构可能已变化"
 
         # 2. POST 登录表单
-        post_data = urllib.parse.urlencode({
+        form_fields = {
             "csrfmiddlewaretoken": csrf_token,
-            "username": username,
-            "password": password,
+            "username": account_username,
+            "password": account_secret,
             "next": "/",
-        }).encode()
+        }
+        post_data = urllib.parse.urlencode(form_fields).encode()
 
         post_req = urllib.request.Request(
             get_url,
@@ -132,9 +135,8 @@ def login_one(username: str, password=[REDACTED_PASSWORD] remark: str = ""):
         has_session_cookie = any(c.name.lower() == "sessionid" for c in cj)
 
         if (has_logout_link and not has_login_form) or (has_session_cookie and not has_login_form):
-            return True, f"{label}: 登录成功 ✅"
+            return True, f"{label}: 登录成功"
 
-        # 常见失败提示词兜底判断
         fail_markers = ["incorrect", "invalid", "错误", "密码不正确", "please enter a correct"]
         if any(m.lower() in final_html.lower() for m in fail_markers):
             return False, f"{label}: 登录失败（用户名或密码可能有误）"
@@ -149,7 +151,7 @@ def login_one(username: str, password=[REDACTED_PASSWORD] remark: str = ""):
         return False, f"{label}: 登录异常 - {e}"
 
 
-def send_telegram(text: str):
+def send_telegram(text):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("[提示] 未配置 TG_BOT_TOKEN / TG_CHAT_ID，跳过 Telegram 推送")
         return
@@ -175,10 +177,10 @@ def main():
     results = []
 
     for acc in accounts:
-        username = acc["username"]
-        password=[REDACTED_PASSWORD]
+        acc_username = acc["username"]
+        acc_secret = acc["password"]
         remark = acc.get("remark", "")
-        ok, msg = login_one(username, password, remark)
+        ok, msg = login_one(acc_username, acc_secret, remark)
         results.append((ok, msg))
         print(msg)
         time.sleep(2)  # 避免请求过于密集
